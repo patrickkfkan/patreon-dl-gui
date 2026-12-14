@@ -19,6 +19,14 @@ const __dirname = path.dirname(__filename);
 const isMakePhase = process.env.FORGE_PHASE === 'make';
 const isPackagePhase = process.env.FORGE_PHASE === 'package';
 
+// Makers are host-specific: Wix only runs on Windows, deb / rpm only on Linux.
+const isWindowsHost = process.platform === 'win32';
+const isLinuxHost = process.platform === 'linux';
+
+const electronVersion = JSON.parse(
+  fs.readFileSync(path.join(__dirname, 'node_modules/electron/package.json'), 'utf8')
+).version as string;
+
 const config: ForgeConfig = {
   packagerConfig: {
     asar: true,
@@ -43,7 +51,7 @@ const config: ForgeConfig = {
         msiCreator.wixTemplate = fs.readFileSync(path.join(__dirname, 'misc/custom-wix.xml'), 'utf8');
       }
     }),
-    new MakerZIP({}, ['darwin']),
+    new MakerZIP({}, ['darwin', 'win32']),
     new MakerRpm({
       options: {
         /**
@@ -137,8 +145,13 @@ const config: ForgeConfig = {
           }
         }, null, 2));
         execSync('npm install --omit=dev', { cwd: appDir, stdio: 'inherit' });
-        // Rebuild better-sqlite3 to prevent NODE_MODULE_VERSION mismatch
-        execSync('npx electron-rebuild', { cwd: appDir, stdio: 'inherit' });
+        // Rebuild better-sqlite3 to prevent NODE_MODULE_VERSION mismatch.
+        // The Electron version has to be passed explicitly: the app dir has no
+        // Electron installed, so electron-rebuild cannot detect it on its own.
+        execSync(
+          `node "${path.join(__dirname, 'node_modules/@electron/rebuild/lib/cli.js')}" -f -w better-sqlite3 --version ${electronVersion}`,
+          { cwd: appDir, stdio: 'inherit' }
+        );
       }
     },
     async postMake(config, makeResults) {
@@ -168,5 +181,17 @@ const config: ForgeConfig = {
     }
   }
 };
+
+// Drop makers that cannot run on the current host, so `make` works on every
+// platform instead of failing on the makers of the other ones.
+config.makers = config.makers.filter((maker) => {
+  if (maker instanceof MakerWix) {
+    return isWindowsHost;
+  }
+  if (maker instanceof MakerDeb || maker instanceof MakerRpm) {
+    return isLinuxHost;
+  }
+  return true;
+});
 
 export default config;

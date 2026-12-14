@@ -1,0 +1,98 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux-packages:
+    name: deb + rpm
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install deb/rpm tooling
+        run: sudo apt-get update && sudo apt-get install -y rpm fakeroot
+      - name: Install dependencies
+        run: npm ci
+      - name: Build packages
+        run: npm run make
+      - name: Collect artifacts
+        run: |
+          mkdir -p dist
+          find out/make \( -name '*.deb' -o -name '*.rpm' \) -exec cp {} dist/ \;
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/*
+          if-no-files-found: error
+
+  windows-zip:
+    name: win-x64 zip
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build app
+        run: npm run package
+      - name: Create zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $name = "patreon-dl-gui-$version-win-x64"
+          # Rename-Item would only rename inside out\, so stage the app under the
+          # name the zip has to contain.
+          $appDir = Get-ChildItem -Path out -Directory |
+            Where-Object { $_.Name -like 'patreon-dl-gui-*' } |
+            Select-Object -First 1
+          if (-not $appDir) {
+            throw "No packaged app found under out/"
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'stage'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -Path $appDir.FullName -Destination (Join-Path $stage $name) -Recurse
+          Push-Location $stage
+          & "$env:ProgramFiles\7-Zip\7z.exe" a -tzip -mx5 "$name.zip" $name
+          if ($LASTEXITCODE -ne 0) {
+            Pop-Location
+            throw "7z exited with $LASTEXITCODE"
+          }
+          Pop-Location
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Move-Item (Join-Path $stage "$name.zip") dist\
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: [linux-packages, windows-zip]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
