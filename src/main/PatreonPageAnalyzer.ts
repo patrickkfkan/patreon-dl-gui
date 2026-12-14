@@ -12,6 +12,8 @@ export interface AnalyzerRequestOptions {
   } | null;
   userAgent: string;
   cookie: string;
+  /** URL of the page the browser is currently on. */
+  pageURL?: string | null;
 }
 
 // "Custom domain" paths and rules not fully tested.
@@ -75,6 +77,14 @@ const NEXTJS_PATHNAME_REGEX = {
     /\/collection\/(.+?)(?:\?(.+)?)?$/
   ]
 };
+
+// Creator pages that do not end with "/posts", e.g. "/cw/[vanity]",
+// "/cw/[vanity]/membership". Patreon's page payload no longer states which
+// kind of page it is, so these are matched against the pathname alone.
+const CREATOR_PAGE_PATHNAME_REGEX = [
+  /^\/cw\/([^/]+?)(?:\/(?:posts|home|membership|collections?))?\/?(?:\?.*)?$/,
+  /^\/c\/([^/]+?)(?:\/(?:posts|home|membership|collections?))?\/?(?:\?.*)?$/
+];
 
 type PageAnalysis = Pick<
   PatreonPageAnalysis & { status: "complete" },
@@ -161,7 +171,10 @@ export default class PatreonPageAnalyzer {
     } else {
       const isNextJSStreamingResponse = html.includes("self.__next_f.push");
       if (isNextJSStreamingResponse) {
-        an = this.#analyzeNextJSStreamingResponse(html);
+        an = this.#analyzeNextJSStreamingResponse(
+          html,
+          requestOptions.pageURL
+        );
         try {
           const ct = await this.#getCampaignIdAndTiersFromStreamingResponse(
             html,
@@ -393,29 +406,49 @@ export default class PatreonPageAnalyzer {
     return null;
   }
 
-  static #analyzeNextJSStreamingResponse(html: string): PageAnalysis | null {
+  static #analyzeNextJSStreamingResponse(
+    html: string,
+    pageURL?: string | null
+  ): PageAnalysis | null {
     const vanityRegex =
       /\\(?:\\?)"vanity\\(?:\\?)":\\(?:\\?)"(.+?)\\(?:\\?)"/gm;
     const vanityMatch = vanityRegex.exec(html);
-    const vanity = vanityMatch && vanityMatch[1];
+    const vanityFromPayload = vanityMatch && vanityMatch[1];
     console.debug(
       'PatreonPageAnalyzer: "vanity" value in Next.js streaming response:',
-      vanity
+      vanityFromPayload
     );
 
     const pathnameRegex = /\\"pathname\\":\\"(.+?)\\"/gm;
     const pathnameMatch = pathnameRegex.exec(html);
-    const pathname = pathnameMatch && pathnameMatch[1];
+    let pathname = pathnameMatch && pathnameMatch[1];
     console.debug(
       'PatreonPageAnalyzer: "pathname" value in Next.js streaming response:',
       pathname
     );
+
+    // Patreon no longer includes "pathname" (nor "__NEXT_DATA__") in the
+    // page payload, which leaves us with no way of telling which page we are
+    // on. Fall back to the URL of the page loaded in the browser.
+    if (!pathname) {
+      pathname = this.#getPathnameFromURL(pageURL);
+      console.debug(
+        'PatreonPageAnalyzer: "pathname" taken from page URL:',
+        pathname
+      );
+    }
     if (!pathname) {
       return null;
     }
 
+    // The vanity in the pathname is the creator whose page is open, and is
+    // therefore more reliable than the first "vanity" found in the payload.
+    const vanity =
+      this.#getVanityFromPathname(pathname) || vanityFromPayload;
+
     if (
-      NEXTJS_PATHNAME_REGEX.postsByUser.some((regex) => regex.test(pathname)) &&
+      (NEXTJS_PATHNAME_REGEX.postsByUser.some((regex) => regex.test(pathname)) ||
+        CREATOR_PAGE_PATHNAME_REGEX.some((regex) => regex.test(pathname))) &&
       vanity
     ) {
       const an: URLAnalysis = {
@@ -468,6 +501,30 @@ export default class PatreonPageAnalyzer {
           description: this.#getTargetDesc(an)
         }
       };
+    }
+    return null;
+  }
+
+  static #getPathnameFromURL(pageURL?: string | null) {
+    if (!pageURL) {
+      return null;
+    }
+    try {
+      return new URL(pageURL).pathname || null;
+    } catch (_error: unknown) {
+      return null;
+    }
+  }
+
+  static #getVanityFromPathname(pathname?: string | null) {
+    if (!pathname) {
+      return null;
+    }
+    for (const regex of CREATOR_PAGE_PATHNAME_REGEX) {
+      const match = regex.exec(pathname);
+      if (match && match[1]) {
+        return match[1];
+      }
     }
     return null;
   }
