@@ -158,44 +158,20 @@ export default class WebBrowserView extends WebContentsView {
         await this.#loadURL(url);
         return;
       }
-      this.#emitPageNavigatedEvent(url);
-      this.#analyzePageAbortController = new AbortController();
-      try {
-        const cookie = await this.#getCookie();
-        console.debug(`WebBrowserView: run PatreonPageAnalyzer on "${url}"`);
-        const analysis = await this.#analyzePage(
-          this.#analyzePageAbortController.signal,
-          cookie
-        );
-        console.debug(
-          `WebBrowserView: got the following from page:`,
-          JSON.stringify(
-            {
-              "url (normalized)": analysis?.normalizedURL || null,
-              target: analysis?.target?.description || "None identified",
-              cookie:
-                cookie ?
-                  cookie.substring(0, Math.min(cookie.length, 20)) + "..."
-                : "None found",
-              tiers:
-                analysis?.tiers ?
-                  analysis.tiers.map((tier) => tier.title).join(", ")
-                : "None found"
-            },
-            null,
-            2
-          )
-        );
-        this.#emitPageInfoEvent(analysis, cookie);
-      } catch (error: unknown) {
-        if (error instanceof Error && error.name === "AbortError") {
-          return;
-        }
-        console.error(`Failed to obtain boostrap data from "${url}":`, error);
-      } finally {
-        this.#lastLoadedURL = normalizedNavigatedURL;
-        this.#analyzePageAbortController = null;
+      await this.#analyzePageAndEmit(url);
+    });
+    this.webContents.on("did-finish-load", async () => {
+      // A page loaded directly (e.g. by typing its URL) does not trigger
+      // "did-navigate-in-page", so it would never be analyzed. Analyze it
+      // as soon as it has finished loading.
+      const url = this.webContents.getURL();
+      if (
+        !url.startsWith(PATREON_URL) ||
+        this.#isCloudflareChallengePage(url)
+      ) {
+        return;
       }
+      await this.#analyzePageAndEmit(url);
     });
     this.webContents.on("did-create-window", async (win, details) => {
       if (details.url.startsWith(PATREON_URL)) {
@@ -230,6 +206,54 @@ export default class WebBrowserView extends WebContentsView {
         await this.#emitEmptyPageInfoEvent();
       }
     );
+  }
+
+  async #analyzePageAndEmit(url: string) {
+    if (this.#analyzePageAbortController) {
+      this.#analyzePageAbortController.abort();
+    }
+    const abortController = new AbortController();
+    this.#analyzePageAbortController = abortController;
+    this.#emitPageNavigatedEvent(url);
+    try {
+      const cookie = await this.#getCookie();
+      console.debug(`WebBrowserView: run PatreonPageAnalyzer on "${url}"`);
+      const analysis = await this.#analyzePage(
+        abortController.signal,
+        cookie,
+        this.webContents.getURL()
+      );
+      console.debug(
+        `WebBrowserView: got the following from page:`,
+        JSON.stringify(
+          {
+            "url (normalized)": analysis?.normalizedURL || null,
+            target: analysis?.target?.description || "None identified",
+            cookie:
+              cookie ?
+                cookie.substring(0, Math.min(cookie.length, 20)) + "..."
+              : "None found",
+            tiers:
+              analysis?.tiers ?
+                analysis.tiers.map((tier) => tier.title).join(", ")
+              : "None found"
+          },
+          null,
+          2
+        )
+      );
+      this.#emitPageInfoEvent(analysis, cookie);
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name === "AbortError") {
+        return;
+      }
+      console.error(`Failed to obtain boostrap data from "${url}":`, error);
+    } finally {
+      this.#lastLoadedURL = this.#normalizeNavigatedURL(url);
+      if (this.#analyzePageAbortController === abortController) {
+        this.#analyzePageAbortController = null;
+      }
+    }
   }
 
   async #emitEmptyPageInfoEvent() {
@@ -426,7 +450,7 @@ export default class WebBrowserView extends WebContentsView {
     });
   }
 
-  #analyzePage(signal: AbortSignal, cookie: string) {
+  #analyzePage(signal: AbortSignal, cookie: string, pageURL: string) {
     return new Promise<PatreonPageAnalysis & { status: "complete" }>(
       (resolve, reject) => {
         let lastObtainedHTML = "";
@@ -445,7 +469,8 @@ export default class WebBrowserView extends WebContentsView {
               const an = await PatreonPageAnalyzer.analyze(html, signal, {
                 proxy: this.#proxy,
                 userAgent: WebBrowserView.#userAgent,
-                cookie
+                cookie,
+                pageURL
               });
               if (an.status === "complete") {
                 resolve(an);
