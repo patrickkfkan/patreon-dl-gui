@@ -369,7 +369,9 @@ export function loadUIConfigFromFile(filePath: string): LoadFileResult {
     section: S,
     prop: FileConfigProp<S>
   ) => {
-    const v = parser.get(section, prop);
+    // Raw, so that "%(...)s" in values (as in yt-dlp output templates) is not
+    // taken as a placeholder to be replaced.
+    const v = parser.get(section, prop, true);
     return __stripQuotes(v);
   };
 
@@ -1045,7 +1047,7 @@ export function loadUIConfigFromFile(filePath: string): LoadFileResult {
     .map((s) => s.substring(embedDownloaderPrefix.length))
     .filter((s) => s && !handledEmbedDownloaders.includes(s))
     .map((provider) => {
-      const exec = __stripQuotes(parser.get(`${embedDownloaderPrefix}${provider}`, "exec")) ?? '';
+      const exec = __stripQuotes(parser.get(`${embedDownloaderPrefix}${provider}`, "exec", true)) ?? '';
       return { provider, exec };
     });
 
