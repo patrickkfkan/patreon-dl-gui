@@ -203,6 +203,11 @@ export default class PatreonPageAnalyzer {
           );
           campaignId = ct?.campaignId ?? null;
           tiers = ct?.tiers ?? null;
+          if (!an && ct?.vanity) {
+            // Pages on a creator's custom domain do not have the vanity in
+            // their URL - use that of the campaign the page belongs to.
+            an = this.#analyzeURL(requestOptions.currentURL, ct.vanity);
+          }
         } catch (error) {
           if (!signal.aborted) {
             throw error;
@@ -498,7 +503,10 @@ export default class PatreonPageAnalyzer {
    * contain the information needed to identify the target. It covers the same
    * URL formats as `PAGE_PATHNAME_FORMATS`.
    */
-  static #analyzeURL(currentURL?: string): PageAnalysis | null {
+  static #analyzeURL(
+    currentURL?: string,
+    creatorVanity?: string | null
+  ): PageAnalysis | null {
     if (!currentURL) {
       return null;
     }
@@ -566,6 +574,38 @@ export default class PatreonPageAnalyzer {
       return __result(
         { type: "postsByCollection", collectionId },
         `${PATREON_URL}/collection/${collectionId}`
+      );
+    }
+
+    // Custom domain (e.g. "members.creator.com") - the path does not have the
+    // creator's vanity, so it has to be provided.
+    const isCustomDomain = !/(^|\.)patreon\.com$/i.test(url.hostname);
+    if (isCustomDomain) {
+      if (!creatorVanity) {
+        return null;
+      }
+      // /shop/[productId]
+      if (first === "shop" && second) {
+        const { slug, id } = this.#parseSlugId(second);
+        if (slug && id) {
+          return __result(
+            { type: "product", productId: id, slug },
+            `${PATREON_URL}/${creatorVanity}/shop/${second}`
+          );
+        }
+        return null;
+      }
+      // /shop
+      if (first === "shop") {
+        return __result(
+          { type: "shop", vanity: creatorVanity },
+          `${PATREON_URL}/${creatorVanity}/shop`
+        );
+      }
+      // /[[...tab]]
+      return __result(
+        { type: "postsByUser", vanity: creatorVanity },
+        `${PATREON_URL}/${creatorVanity}/posts`
       );
     }
 
@@ -669,7 +709,8 @@ export default class PatreonPageAnalyzer {
       }));
       return {
         tiers,
-        campaignId
+        campaignId,
+        vanity: campaign.creator?.vanity || null
       };
     }
     return null;
