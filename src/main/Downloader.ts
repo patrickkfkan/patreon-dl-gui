@@ -147,6 +147,15 @@ export function convertUIConfigToPatreonDLOptions(
       exec: uiConfig["embed.downloader.sproutvideo"].exec.trim()
     });
   }
+  for (const { provider, exec } of uiConfig["embed.downloader.others"]
+    .entries) {
+    if (provider.trim() && exec.trim()) {
+      embedDownloaders.push({
+        provider: provider.trim(),
+        exec: exec.trim()
+      });
+    }
+  }
   if (embedDownloaders.length > 0) {
     downloaderOptions.embedDownloaders = embedDownloaders;
   }
