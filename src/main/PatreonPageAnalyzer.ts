@@ -72,6 +72,7 @@ const NON_VANITY_PATH_SEGMENTS = [
   "collection",
   "user",
   "home",
+  "feed",
   "search",
   "explore",
   "checkout",
